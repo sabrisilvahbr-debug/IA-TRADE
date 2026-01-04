@@ -1,0 +1,157 @@
+# =========================================================
+# IA DE TRADING VISUAL PROFISSIONAL
+# Probabilidade de retorno positivo
+# =========================================================
+
+import streamlit as st
+import torch
+import numpy as np
+import cv2
+from PIL import Image
+from torchvision import models
+from torch import nn
+import torchvision.transforms as T
+
+# =========================================================
+# CONFIGURAÇÕES
+# =========================================================
+DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
+
+IMG_SIZE = 224
+PROB_THRESHOLD = 0.72       # filtro profissional
+ENTROPY_LIMIT = 0.90
+RISK_PER_TRADE = 0.01
+RR = 2
+
+# =========================================================
+# FUNÇÕES MATEMÁTICAS
+# =========================================================
+def entropy(p):
+    return -np.sum(p * np.log(p + 1e-9))
+
+# =========================================================
+# MODELO PROFISSIONAL
+# =========================================================
+class TradingModel(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.backbone = models.efficientnet_b0(
+            weights=models.EfficientNet_B0_Weights.IMAGENET1K_V1
+        )
+        self.backbone.classifier = nn.Identity()
+
+        self.head = nn.Sequential(
+            nn.Linear(1280, 256),
+            nn.ReLU(),
+            nn.Dropout(0.5),
+            nn.Linear(256, 1),
+            nn.Sigmoid()
+        )
+
+    def forward(self, x):
+        x = self.backbone(x)
+        return self.head(x)
+
+# =========================================================
+# LOAD MODEL
+# =========================================================
+@st.cache_resource
+def load_model():
+    model = TradingModel()
+    model.load_state_dict(
+        torch.load("model.pth", map_location=DEVICE)
+    )
+    model.to(DEVICE)
+    model.eval()
+    return model
+
+model = load_model()
+
+# =========================================================
+# PREPROCESSAMENTO
+# =========================================================
+def preprocess(img_pil):
+    img = np.array(img_pil)
+
+    if img.ndim == 2:
+        img = cv2.cvtColor(img, cv2.COLOR_GRAY2RGB)
+
+    img = cv2.cvtColor(img, cv2.COLOR_RGB2BGR)
+
+    h, w, _ = img.shape
+
+    # Crop central (robusto para qualquer print)
+    size = min(h, w)
+    x = (w - size) // 2
+    y = (h - size) // 2
+    crop = img[y:y+size, x:x+size]
+
+    crop = cv2.cvtColor(crop, cv2.COLOR_BGR2RGB)
+    pil = Image.fromarray(crop)
+
+    tf = T.Compose([
+        T.Resize((IMG_SIZE, IMG_SIZE)),
+        T.ToTensor(),
+        T.Normalize(
+            mean=[0.485, 0.456, 0.406],
+            std=[0.229, 0.224, 0.225]
+        )
+    ])
+
+    return tf(pil).unsqueeze(0)
+
+# =========================================================
+# INTERFACE
+# =========================================================
+st.set_page_config(
+    page_title="IA HomeBroker PRO",
+    layout="centered"
+)
+
+st.title("🧠 IA de Trading Profissional")
+st.markdown(
+    """
+📊 **Leitura visual de gráfico (1m / 5m)**  
+📈 Saída baseada em **probabilidade real + risco**
+"""
+)
+
+uploaded = st.file_uploader(
+    "📷 Envie o print do gráfico",
+    type=["png", "jpg", "jpeg"]
+)
+
+if uploaded:
+    img = Image.open(uploaded).convert("RGB")
+    st.image(img, caption="Imagem analisada", use_column_width=True)
+
+    x = preprocess(img)
+
+    with torch.no_grad():
+        prob = model(x.to(DEVICE)).item()
+
+    p = np.array([prob, 1 - prob])
+    ent = entropy(p)
+
+    st.subheader("📊 Probabilidade")
+    st.metric("Probabilidade de Retorno Positivo", f"{prob*100:.2f}%")
+
+    st.divider()
+    st.subheader("🚦 Decisão Profissional")
+
+    if prob >= PROB_THRESHOLD and ent < ENTROPY_LIMIT:
+        st.success("✅ CONDIÇÃO ESTATÍSTICA VÁLIDA")
+        st.markdown(f"""
+        **📈 Operação Permitida**
+        - 🎯 Probabilidade: **{prob*100:.1f}%**
+        - 🛑 Risco por trade: **1%**
+        - 📐 Risk/Reward: **1:{RR}**
+        """)
+    else:
+        st.warning("⏸️ SEM OPERAÇÃO")
+        st.caption("Filtro estatístico não atendido")
+
+st.divider()
+st.caption(
+    "Uso educacional • IA probabilística • Gestão de risco obrigatória • Não é recomendação financeira"
+)
